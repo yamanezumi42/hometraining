@@ -1011,6 +1011,7 @@
 <!-- silent audio to bypass iOS silent switch (Web Audio routes through media channel after this plays) -->
 <audio id="silent" loop playsinline preload="auto"></audio>
 
+<script src="./regime_link.js"></script>
 <script>
 "use strict";
 
@@ -1839,6 +1840,8 @@ function finishWorkout(){
       .catch(e=>{ syncEl.textContent="KB同期エラー（記録はこの端末に保持されています。Claudeに伝えてください）"; });
   }else{
     syncEl.textContent = "";
+    // リジームの「筋トレ」から開いた時だけ、要約をリジームへ知らせる（regime_link.js・PC版は pc.py が送る）
+    try{ if(window.regimeLink) window.regimeLink.send(S); }catch(e){}
   }
   show("end");
 }

@@ -20,6 +20,8 @@ os.chdir(APP_DIR)
 
 import webview
 
+import regime_link
+
 TITLE = "自宅トレ"
 
 KB_DIR = r"C:\Users\PC_User\Desktop\Claude\knowledge-base"
@@ -37,13 +39,15 @@ class Api:
     """pywebview js_api。テスト時はパスを差し替えて使う（実KB・実公開リポジトリを触らない）。"""
 
     def __init__(self, data_path=DATA_PATH, md_path=MD_PATH, repo_dir=KB_DIR, do_git=True,
-                 pub_path=PUB_PATH, app_repo=APP_DIR):
+                 pub_path=PUB_PATH, app_repo=APP_DIR, regime_conf=regime_link.CONF_PATH, regime_put=None):
         self._data_path = data_path
         self._md_path = md_path
         self._repo_dir = repo_dir
         self._do_git = do_git
         self._pub_path = pub_path
         self._app_repo = app_repo
+        self._regime_conf = regime_conf
+        self._regime_put = regime_put
         self._lock = threading.Lock()
 
     # ---------- storage ----------
@@ -216,7 +220,14 @@ class Api:
                 res_pub = self.publish_mobile()
             except Exception as e:
                 res_pub = {"ok": False, "error": repr(e)}
-        return {"save": res_save, "md": res_md, "git": res_git, "pub": res_pub}
+        # リジームへの知らせ（初めは切・regime_link.json で入）。KB への記録の後＝失敗しても記録は失われない
+        res_regime = None
+        if res_save.get("ok"):
+            try:
+                res_regime = regime_link.send_last(data, self._regime_conf, self._regime_put)
+            except Exception as e:
+                res_regime = {"ok": False, "error": repr(e)}
+        return {"save": res_save, "md": res_md, "git": res_git, "pub": res_pub, "regime": res_regime}
 
     def ping(self):
         return {"ok": True, "storage": "kb", "data_path": self._data_path}
