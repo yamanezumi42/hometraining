@@ -1,7 +1,7 @@
 /* v4.1: index.html と mobile_data.json は network-first（更新が即届く）。
    それ以外（アイコン等）は cache-first。オフライン時は常にキャッシュへフォールバック。
    ※旧v4-0は全部cache-firstで、更新が届かず「アプリを1〜2回開き直す」必要があった。 */
-const CACHE = "ht-v5-6";
+const CACHE = "ht-v5-7";
 const ASSETS = ["./", "./index.html", "./manifest.webmanifest", "./icon.svg", "./mobile_data.json", "./regime_link.js"];
 
 self.addEventListener("install", e => {
@@ -22,11 +22,13 @@ self.addEventListener("activate", e => {
 function isFresh(req) {
   if (req.mode === "navigate") return true;                 // ページ本体
   const p = new URL(req.url).pathname;
-  return p.endsWith("/") || p.endsWith("index.html") || p.endsWith("mobile_data.json");
+  return p.endsWith("/") || p.endsWith("index.html") || p.endsWith("mobile_data.json") || p.endsWith("regime_link.js");
 }
 
 self.addEventListener("fetch", e => {
   if (e.request.method !== "GET") return;
+  // v5.7：ほかの住所（api.github.com＝記録の送り）は触らない。前は写しを返し続け、置き場の今が読めなかった
+  if (new URL(e.request.url).origin !== self.location.origin) return;
   // 公開データはネット優先＋キャッシュ鍵を正規化（アプリ側が ?t=... を付けるため）
   if (new URL(e.request.url).pathname.endsWith("mobile_data.json")) {
     e.respondWith(

@@ -195,6 +195,7 @@
   h1 small{display:block; font-size:14px; font-weight:600; color:var(--txt2); letter-spacing:.12em; margin-top:11px; font-style:normal; text-shadow:none;}
   .sub{color:var(--txt2); font-size:13px; line-height:1.75;}
   .muted{color:var(--txt3); font-size:12px; font-family:var(--cond); letter-spacing:.08em;}
+  .rl-key{background:none; border:1px solid var(--txt3); color:var(--txt3); border-radius:6px; padding:2px 10px; font:inherit; cursor:pointer;}
   .center{text-align:center;}
 
   /* ============ menu cards (home) ============ */
@@ -907,6 +908,7 @@
   </div>
 
   <p class="muted center" id="verline"></p>
+  <p class="muted center" id="rl-row" style="display:none;"><span id="rl-pend"></span> <button type="button" class="rl-key" id="rl-key" onclick="askRegimeKey()">鍵</button></p>
   <div class="stripe"></div>
 </div>
 
@@ -1840,8 +1842,12 @@ function finishWorkout(){
       .catch(e=>{ syncEl.textContent="KB同期エラー（記録はこの端末に保持されています。Claudeに伝えてください）"; });
   }else{
     syncEl.textContent = "";
-    // リジームの「筋トレ」から開いた時だけ、要約をリジームへ知らせる（regime_link.js・PC版は pc.py が送る）
-    try{ if(window.regimeLink) window.regimeLink.send(S); }catch(e){}
+    // リジームへの知らせ＋記録の送り（regime_link.js・PC版は pc.py が送る）。
+    // 送りが入（RECORD_ON）の時は記録の中身を全部送る＝KB に書く行は PC 版と同じ buildMdBlock で作る
+    try{ if(window.regimeLink){
+      window.regimeLink.send(S, { md: buildMdBlock(S, sum, progs), progs: progs, sum: sum,
+        bodyWeightKg: settings().bodyWeightKg, appVersion: APP_VERSION });
+    } }catch(e){}
     // リジームの中に重ねて開かれた時（iframe）は、終わった事を親のリジームへ知らせる（要約だけ・住所を限る）
     try{ if(window.parent!==window && window.regimeLink){ const s=window.regimeLink.summary(S);
       if(s) window.parent.postMessage(Object.assign({ev:"done", path: window.regimeLink.pathOf(s)}, s), "https://yamanezumi42.github.io"); } }catch(e){}
@@ -2511,6 +2517,24 @@ function dismissBoot(){
 setTimeout(dismissBoot, 1150);
 document.addEventListener("pointerdown", dismissBoot, {once:true});
 
+/* 記録の送り（regime_link.js）：入の時だけホームの下に「送り待ち N」と「鍵」を出す */
+function renderRegimeRow(){
+  const row = document.getElementById("rl-row");
+  if(!row || !window.regimeLink) return;
+  if(!window.regimeLink.on() || _isPcApp()){ row.style.display="none"; return; }
+  const n = window.regimeLink.pending();
+  document.getElementById("rl-pend").textContent = n ? ("送り待ち " + n) : "";
+  row.style.display = "";
+}
+function askRegimeKey(){
+  const v = prompt("鍵", "");
+  if(v==null) return;
+  if(!window.regimeLink.setKey(v)){ alert("鍵の形が違います"); return; }
+  window.regimeLink.flush();
+  renderRegimeRow();
+}
+if(window.regimeLink) window.regimeLink.onChange(renderRegimeRow);
+
 /* ===================== INIT ===================== */
 document.getElementById("verline").textContent = APP_VERSION;
 purgeCurrent();     // v5.3：途中再開は廃止＝旧版が残した進行中データは捨てる（毎回最初から）
@@ -2518,6 +2542,7 @@ applyPublished();   // スマホ/ブラウザ：公開データ（mobile_data.js
 renderMenuCards();
 renderWhatsNew();
 renderHome();
+setTimeout(renderRegimeRow, 500);
 reanimate(document.getElementById("home"));
 // PYW時：STORE（menus上書き）ロード完了後にホームのメニュープレビューを更新（initPyStorageは不変のまま別リスナで待つ）
 window.addEventListener("pywebviewready", ()=>{

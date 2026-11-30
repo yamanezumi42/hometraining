@@ -1,0 +1,250 @@
+# -*- coding: utf-8 -*-
+"""iPhone（ブラウザ・スマホ版）で終えたトレを KB へ取り込む。仕様＝Desktop\\リジーム\\連動_筋トレ.md §6
+
+置き場＝非公開リポジトリ yamanezumi42/regime-records の train/YYYY/MM/DD/web-<開始ミリ秒>.json
+（regime_link.js の RECORD_ON=true の時に置かれる schema 2＝記録の中身を全部持つ物）。
+
+やる事（PC 版 pc.py の finish_session と同じ扱い）：
+  1. KB の hometraining.json の history に、まだ無い回（startedAt で判定）を足す（日付・開始の順に並べる）
+  2. トレーニングログ_2026.md の「## 記録」に日付ブロックを足す（行は iPhone が PC 版と同じ buildMdBlock で作った物。
+     新しい順の並びを守る＝同じ日付以前の最初のブロックの上に入れる）
+  3. 漸進（progs の to）を targets へ。ただし、その種目をもっと後の回でやっている時は上書きしない
+何度流しても二重に書かない：history に同じ startedAt があれば飛ばす。md に同じブロックがもうあれば md は書かない。
+置き場の pc-*.json（PC 版の要約）と schema 1（要約だけ）は読まない。
+
+使い方：
+  python phone_import.py            → 取り込む（KB の git は触らない）
+  python phone_import.py --dry-run  → 何を足すかだけ出す
+  python phone_import.py --git      → 取り込んだ後 KB を add→commit→push（PC 版の git_sync と同じ）
+  --src <フォルダ>  置き場の代わりに手元のフォルダ（train/... を持つ）を読む（テスト用）
+  --kb <フォルダ>   KB の代わり（テスト用・06_ツール・環境/hometraining.json と 04_日常・生活/トレーニングログ_2026.md を持つ）
+鍵：このスクリプトは鍵を持たない。置き場は PC の gh（GitHub CLI）のログインで読む。
+"""
+import argparse
+import base64
+import io
+import json
+import os
+import re
+import subprocess
+import sys
+
+APP_DIR = os.path.dirname(os.path.abspath(__file__))
+KB_DIR = r"C:\Users\PC_User\Desktop\Claude\knowledge-base"
+REPO = "yamanezumi42/regime-records"
+DATA_REL = os.path.join("06_ツール・環境", "hometraining.json")
+MD_REL = os.path.join("04_日常・生活", "トレーニングログ_2026.md")
+MD_ANCHOR_RE = re.compile(r"(?m)^## 記録.*$")       # pc.py と同じ
+HEAD_RE = re.compile(r"(?m)^### (\d{4}-\d{2}-\d{2})")
+NEXT_H2_RE = re.compile(r"(?m)^## ")
+FILE_RE = re.compile(r"^train/\d{4}/\d{2}/\d{2}/web-(\d+)\.json$")
+NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+# ---------- 置き場（gh） ----------
+class GhSource:
+    def __init__(self, repo=REPO):
+        self.repo = repo
+
+    def _gh(self, args, timeout=60):
+        cp = subprocess.run(["gh", "api"] + args, capture_output=True, text=True, encoding="utf-8",
+                            errors="replace", timeout=timeout, creationflags=NOWIN)
+        if cp.returncode != 0:
+            raise RuntimeError("gh api %s: %s" % (args[0], (cp.stderr or cp.stdout or "")[-300:]))
+        return cp.stdout
+
+    def list(self):
+        out = self._gh(["repos/%s/git/trees/HEAD?recursive=1" % self.repo,
+                        "--jq", '.tree[] | select(.type=="blob") | .path'])
+        return [l.strip() for l in out.splitlines() if l.strip().startswith("train/")]
+
+    def get(self, path):
+        out = self._gh(["repos/%s/contents/%s" % (self.repo, path), "--jq", ".content"])
+        return json.loads(base64.b64decode(out.strip()).decode("utf-8"))
+
+
+class DirSource:
+    """テスト用：手元のフォルダを置き場の代わりに読む"""
+    def __init__(self, root):
+        self.root = root
+
+    def list(self):
+        out = []
+        for dp, _, fs in os.walk(os.path.join(self.root, "train")):
+            for f in fs:
+                out.append(os.path.relpath(os.path.join(dp, f), self.root).replace(os.sep, "/"))
+        return sorted(out)
+
+    def get(self, path):
+        with io.open(os.path.join(self.root, path), "r", encoding="utf-8") as f:
+            return json.load(f)
+
+
+# ---------- 中身の確かめ ----------
+def check_record(j, started):
+    """schema 2 の形か。だめなら理由の文字列、良ければ None"""
+    if not isinstance(j, dict) or j.get("app") != "hometraining":
+        return "app が違う"
+    if j.get("schema") != 2 or not isinstance(j.get("session"), dict):
+        return "中身なし（要約だけ）"
+    s = j["session"]
+    if s.get("startedAt") != started or not s.get("finished") or not isinstance(s.get("exercises"), list):
+        return "session の形が違う"
+    if not re.match(r"^\d{4}-\d{2}-\d{2}$", str(s.get("date") or "")):
+        return "date が無い"
+    md = j.get("md")
+    if not isinstance(md, str) or not md.startswith("### %s" % s["date"]):
+        return "md が無い"
+    if not isinstance(j.get("progs"), list):
+        return "progs が無い"
+    return None
+
+
+# ---------- md ----------
+def insert_md(text, block):
+    """「## 記録」の中で、新しい順を守る位置に block を入れた文字列を返す。同じブロックがもうあれば text のまま"""
+    block = block.rstrip() + "\n"
+    if block.rstrip() in text:
+        return text, False
+    m = MD_ANCHOR_RE.search(text)
+    if not m:
+        return text.rstrip() + "\n\n" + block, True
+    date = HEAD_RE.match(block).group(1)
+    nh = NEXT_H2_RE.search(text, m.end())
+    end = nh.start() if nh else len(text)
+    for h in HEAD_RE.finditer(text, m.end(), end):
+        if h.group(1) <= date:
+            i = h.start()
+            return text[:i] + block + "\n" + text[i:], True
+    # 全部より古い：記録の終わりに
+    head = text[:end].rstrip("\n")
+    tail = text[end:]
+    return head + "\n\n" + block + ("\n" + tail if tail else ""), True
+
+
+# ---------- 本体 ----------
+def _has_ex(sess, name):
+    for e in sess.get("exercises") or []:
+        if e.get("name") == name and not e.get("wu") and any(r for r in (e.get("records") or [])):
+            return True
+    return False
+
+
+def run(src, kb_dir=KB_DIR, dry=False):
+    data_path = os.path.join(kb_dir, DATA_REL)
+    md_path = os.path.join(kb_dir, MD_REL)
+    with io.open(data_path, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    if not isinstance(data.get("history"), list):
+        return {"ok": False, "error": "hometraining.json に history が無い"}
+    with io.open(md_path, "r", encoding="utf-8") as f:
+        md = f.read()
+    hist = data["history"]
+    known = set(s.get("startedAt") for s in hist)
+    res = {"ok": True, "imported": [], "skipped": [], "errors": [], "md_only_skipped": []}
+
+    cands = []
+    for p in src.list():
+        m = FILE_RE.match(p)
+        if not m:
+            continue  # pc-*.json（PC 版の要約）など
+        st = int(m.group(1))
+        if st in known:
+            res["skipped"].append(p)
+            continue
+        cands.append((st, p))
+    cands.sort()
+
+    targets = dict(data.get("targets") or {})
+    md_new, changed = md, False
+    for st, p in cands:
+        try:
+            j = src.get(p)
+        except Exception as e:
+            res["errors"].append({"path": p, "error": repr(e)[:200]})
+            continue
+        why = check_record(j, st)
+        if why == "中身なし（要約だけ）":
+            res["skipped"].append(p)  # 送りが切の時の要約（リジーム用）
+            continue
+        if why:
+            res["errors"].append({"path": p, "error": why})
+            continue
+        sess = dict(j["session"])
+        sess["finished"] = True
+        md_new, wrote = insert_md(md_new, j["md"])
+        if not wrote:
+            res["md_only_skipped"].append(p)
+        # 漸進：もっと後の回でその種目をやっていなければ
+        for pr in j["progs"]:
+            name, to = pr.get("name"), pr.get("to")
+            if not name or not isinstance(to, (int, float)):
+                continue
+            later = any(h.get("startedAt", 0) > st and _has_ex(h, name) for h in hist)
+            if not later:
+                targets[name] = to
+        hist.append(sess)
+        hist.sort(key=lambda s: (str(s.get("date") or ""), s.get("startedAt") or 0))
+        known.add(st)
+        changed = True
+        res["imported"].append({"path": p, "date": sess.get("date"), "label": sess.get("label"),
+                                "progs": ["%s %s→%s" % (x.get("name"), x.get("kg"), x.get("to")) for x in j["progs"]
+                                          if x.get("to") != x.get("kg")]})
+    if not changed or dry:
+        res["dry"] = dry
+        return res
+    data["history"] = hist
+    data["targets"] = targets
+    # md を先に（md は同じブロックの有無で二重を防げる）→ json（history が「取り込み済み」の印）
+    if md_new != md:
+        tmp = md_path + ".tmp"
+        with io.open(tmp, "w", encoding="utf-8") as f:
+            f.write(md_new)
+        os.replace(tmp, md_path)
+    tmp = data_path + ".tmp"
+    with io.open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False)
+    os.replace(tmp, data_path)
+    return res
+
+
+def git_sync(kb_dir, message):
+    """pc.py の git_sync と同じ：add → commit → push（push 失敗でも commit は残す）"""
+    def g(args, timeout=60):
+        cp = subprocess.run(["git", "-C", kb_dir] + args, capture_output=True, text=True, encoding="utf-8",
+                            errors="replace", timeout=timeout, creationflags=NOWIN)
+        return cp.returncode, (cp.stdout or "") + (cp.stderr or "")
+    g(["add", "--", DATA_REL, MD_REL])
+    rc, _ = g(["diff", "--cached", "--quiet"])
+    if rc == 0:
+        return {"ok": True, "committed": False}
+    rc, out = g(["commit", "-m", message])
+    if rc != 0:
+        return {"ok": False, "stage": "commit", "error": out[-400:]}
+    rc, out = g(["push"], timeout=90)
+    return {"ok": True, "committed": True, "pushed": rc == 0}
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--src")
+    ap.add_argument("--kb", default=KB_DIR)
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--git", action="store_true")
+    a = ap.parse_args(argv)
+    src = DirSource(a.src) if a.src else GhSource()
+    try:
+        res = run(src, a.kb, a.dry_run)
+    except Exception as e:
+        res = {"ok": False, "error": repr(e)[:300]}
+    if a.git and res.get("imported") and not a.dry_run:
+        x = res["imported"]
+        msg = "トレ記録 %s（iPhone・取り込み%d件）" % (" ".join("%s %s" % (i["date"], i["label"]) for i in x), len(x))
+        res["git"] = git_sync(a.kb, msg)
+    sys.stdout.reconfigure(encoding="utf-8")
+    print(json.dumps(res, ensure_ascii=False, indent=1))
+    return 0 if res.get("ok") and not res.get("errors") else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
