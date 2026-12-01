@@ -1036,9 +1036,9 @@ const MENU_KEYS = Object.keys(MENUS);
 function menuCls(k){ return (k==="A"||k==="B"||k==="M") ? k : "M"; }
 const KG_MIN=3, KG_MAX=32, KG_STEP=1; // ダンベル3-32kg・1kg刻み（KB「自宅トレ環境・器具」）
 function clampKg(v){ if(isNaN(v)) return v; return Math.min(KG_MAX, Math.max(KG_MIN, Math.round(v))); }
-const APP_VERSION = "v5.5 (2026-11-16)";
-const APP_VER_SHORT = "v5.5", APP_VER_DATE = "2026-11-16";
-const WHATS_NEW = ["自己ベスト 今のメニューだけ", "記録の文字の枠 廃止"];
+const APP_VERSION = "v5.7 (2026-12-02)";
+const APP_VER_SHORT = "v5.7", APP_VER_DATE = "2026-12-02";
+const WHATS_NEW = ["iPhoneの記録 KBへ", "送り待ち", "鍵"];
 
 /* ===================== STATE ===================== */
 let S = null;            // current session

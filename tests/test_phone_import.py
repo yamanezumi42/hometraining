@@ -133,6 +133,32 @@ try:
     d, m = read_kb(kb)
     ok("全部より古い回は記録の終わりへ", m.rstrip().endswith("全種目据置") or m.rfind("### 2026-05-29") > m.rfind("### 2026-06-01"))
 
+    # --tag-iphone：見出しに印。前に印なしで書いた回は二重に書かない
+    E = 1796295600000  # 2026-12-03
+    put(src, "train/2026/12/03/web-%d.json" % E, rec(E, "2026-12-03"))
+    r = pi.run(pi.DirSource(src), kb, tag_iphone=True)
+    d, m = read_kb(kb)
+    ok("tag-iphone：見出しに・iPhone", "### 2026-12-03（月）自宅（全身5種目）（アプリ自動記録・iPhone）" in m and m.count("### 2026-12-03") == 1, str(r)[:200])
+    ok("tag-iphone：ほかの行は同じ", "- 次回漸進（アプリ自動判定）：" in m)
+    F = 1796382000000  # 2026-12-04：md だけ印なしで先にある
+    jf = rec(F, "2026-12-04")
+    put(src, "train/2026/12/04/web-%d.json" % F, jf)
+    with io.open(mdp, encoding="utf-8") as f:
+        t = f.read()
+    t2, _ = pi.insert_md(t, jf["md"])
+    with io.open(mdp, "w", encoding="utf-8") as f:
+        f.write(t2)
+    pi.run(pi.DirSource(src), kb, tag_iphone=True)
+    d, m = read_kb(kb)
+    ok("tag-iphone：印なしで先にあれば二重に書かない", m.count("### 2026-12-04") == 1 and d["history"][-1]["startedAt"] == F)
+
+    # --publish：pc.py の publish_mobile と同じ物を書く（ここでは写しへ・git なし）
+    pub = os.path.join(tmp, "mobile_data.json")
+    pr = pi.publish(kb, pub_path=pub, do_git=False, app_repo=tmp)
+    with io.open(pub, encoding="utf-8") as f:
+        pj = json.load(f)
+    ok("publish：写しに history と targets", pr.get("ok") and len(pj["history"]) == len(d["history"]) and pj["targets"] == d["targets"], str(pr))
+
     # CLI（--src --kb）
     rc = pi.main(["--src", src, "--kb", kb, "--dry-run"])
     ok("CLI dry-run（errors があるので 1）", rc == 1)

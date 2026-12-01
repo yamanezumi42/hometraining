@@ -18,6 +18,9 @@
   python phone_import.py --git      → 取り込んだ後 KB を add→commit→push（PC 版の git_sync と同じ）
   --src <フォルダ>  置き場の代わりに手元のフォルダ（train/... を持つ）を読む（テスト用）
   --kb <フォルダ>   KB の代わり（テスト用・06_ツール・環境/hometraining.json と 04_日常・生活/トレーニングログ_2026.md を持つ）
+  --publish        取り込んだ後、スマホ表示用の mobile_data.json を出し直して公開リポジトリへ push（pc.py の publish_mobile と同じ）。
+                   初めは使わない（連動_筋トレ.md §6 決めてほしい事 3）
+  --tag-iphone     KB の見出しを「（アプリ自動記録・iPhone）」にする。初めは使わない（同 4）
 鍵：このスクリプトは鍵を持たない。置き場は PC の gh（GitHub CLI）のログインで読む。
 """
 import argparse
@@ -130,7 +133,19 @@ def _has_ex(sess, name):
     return False
 
 
-def run(src, kb_dir=KB_DIR, dry=False):
+TAG_PC = "（アプリ自動記録）"
+TAG_IPHONE = "（アプリ自動記録・iPhone）"
+
+
+def tag_md(md):
+    """見出しの1行目だけ「（アプリ自動記録）」→「（アプリ自動記録・iPhone）」"""
+    head, sep, rest = md.partition("\n")
+    if TAG_PC in head:
+        head = head.replace(TAG_PC, TAG_IPHONE, 1)
+    return head + sep + rest
+
+
+def run(src, kb_dir=KB_DIR, dry=False, tag_iphone=False):
     data_path = os.path.join(kb_dir, DATA_REL)
     md_path = os.path.join(kb_dir, MD_REL)
     with io.open(data_path, "r", encoding="utf-8") as f:
@@ -172,7 +187,10 @@ def run(src, kb_dir=KB_DIR, dry=False):
             continue
         sess = dict(j["session"])
         sess["finished"] = True
-        md_new, wrote = insert_md(md_new, j["md"])
+        block = tag_md(j["md"]) if tag_iphone else j["md"]
+        if tag_iphone and j["md"].rstrip() in md_new:
+            block = j["md"]  # 前に印なしで書いた回は、そのまま（二重に書かない）
+        md_new, wrote = insert_md(md_new, block)
         if not wrote:
             res["md_only_skipped"].append(p)
         # 漸進：もっと後の回でその種目をやっていなければ
@@ -225,22 +243,36 @@ def git_sync(kb_dir, message):
     return {"ok": True, "committed": True, "pushed": rc == 0}
 
 
+def publish(kb_dir, **kw):
+    """pc.py の publish_mobile を、KB（kb_dir）の正本で流す"""
+    import pc  # pywebview を読むが窓は開かない
+    api = pc.Api(data_path=os.path.join(kb_dir, DATA_REL), md_path=os.path.join(kb_dir, MD_REL), repo_dir=kb_dir, **kw)
+    return api.publish_mobile()
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--src")
     ap.add_argument("--kb", default=KB_DIR)
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--git", action="store_true")
+    ap.add_argument("--publish", action="store_true")
+    ap.add_argument("--tag-iphone", action="store_true")
     a = ap.parse_args(argv)
     src = DirSource(a.src) if a.src else GhSource()
     try:
-        res = run(src, a.kb, a.dry_run)
+        res = run(src, a.kb, a.dry_run, a.tag_iphone)
     except Exception as e:
         res = {"ok": False, "error": repr(e)[:300]}
     if a.git and res.get("imported") and not a.dry_run:
         x = res["imported"]
         msg = "トレ記録 %s（iPhone・取り込み%d件）" % (" ".join("%s %s" % (i["date"], i["label"]) for i in x), len(x))
         res["git"] = git_sync(a.kb, msg)
+    if a.publish and res.get("imported") and not a.dry_run:
+        try:
+            res["publish"] = publish(a.kb)
+        except Exception as e:
+            res["publish"] = {"ok": False, "error": repr(e)[:300]}
     sys.stdout.reconfigure(encoding="utf-8")
     print(json.dumps(res, ensure_ascii=False, indent=1))
     return 0 if res.get("ok") and not res.get("errors") else 1

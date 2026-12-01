@@ -57,6 +57,7 @@ def main():
         # リジームから開いていない時は何もしない
         pg.goto(base)
         pg.wait_for_timeout(1500)
+        pg.evaluate('window.regimeLink._setOn(false)')  # v5.6 の要約だけの道を試す（v5.7 は入で配信）
         pg.evaluate(SET_KEY, KEY)
         ok('ふつうに開いた時は from なし', pg.evaluate('window.regimeLink.from()') is None)
         pg.evaluate(FINISH)
@@ -68,6 +69,7 @@ def main():
         pg2.on('pageerror', lambda e: errors.append('pageerror: %s' % e))
         pg2.goto(base + '?from=regime-beta')
         pg2.wait_for_timeout(1500)
+        pg2.evaluate('window.regimeLink._setOn(false)')
         ok('from=regime-beta を覚える', pg2.evaluate('window.regimeLink.from()') == 'regime-beta')
         ok('トレを終えた', pg2.evaluate(FINISH))
         pg2.wait_for_timeout(1500)

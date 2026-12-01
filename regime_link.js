@@ -11,7 +11,7 @@
    鍵：①このアプリの保存（localStorage ht_gh_key_v1・ホームの「鍵」で本人が貼る） ②同じ住所のリジームの保存（IndexedDB）。
    鍵の値は送る時の見出しにだけ使う。画面・ログ・置き場に出さない。PC版は pc.py（regime_link.py）が送る。 */
 (function () {
-  var RECORD_ON = false; // 記録の中身を送る（v5.7）。本人の OK で true にして配信する
+  var RECORD_ON = true; // 記録の中身を送る（v5.7）。2026-12-02 本人の OK で入にして配信
   var FROM_KEY = "ht_regime_from";
   var KEY_LS = "ht_gh_key_v1";
   var OUTBOX = "ht_outbox_v1";
