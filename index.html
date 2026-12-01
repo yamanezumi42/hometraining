@@ -1842,6 +1842,9 @@ function finishWorkout(){
     syncEl.textContent = "";
     // リジームの「筋トレ」から開いた時だけ、要約をリジームへ知らせる（regime_link.js・PC版は pc.py が送る）
     try{ if(window.regimeLink) window.regimeLink.send(S); }catch(e){}
+    // リジームの中に重ねて開かれた時（iframe）は、終わった事を親のリジームへ知らせる（要約だけ・住所を限る）
+    try{ if(window.parent!==window && window.regimeLink){ const s=window.regimeLink.summary(S);
+      if(s) window.parent.postMessage(Object.assign({ev:"done", path: window.regimeLink.pathOf(s)}, s), "https://yamanezumi42.github.io"); } }catch(e){}
   }
   show("end");
 }
