@@ -21,7 +21,12 @@
   --publish        取り込んだ後、スマホ表示用の mobile_data.json を出し直して公開リポジトリへ push（pc.py の publish_mobile と同じ）。
                    初めは使わない（連動_筋トレ.md §6 決めてほしい事 3）
   --tag-iphone     KB の見出しを「（アプリ自動記録・iPhone）」にする。初めは使わない（同 4）
-鍵：このスクリプトは鍵を持たない。置き場は PC の gh（GitHub CLI）のログインで読む。
+  --ci             GitHub Actions 用（regime-records の .github/workflows/train_import.yml から流す）。
+                   --src に置き場の checkout、--kb に KB の checkout を渡す。push が先を越されたら
+                   最新に合わせて（fetch → reset --hard）取り込み直す（3回まで）。--publish は取り込みが無くても流す
+                   （中身が同じなら書かない）。push できなければ終わりの値を 2 にする。
+                   ⚠️ reset --hard を使うので、PC の作業版では使わない。
+鍵：このスクリプトは鍵を持たない。置き場は PC の gh（GitHub CLI）のログインで読む（Actions では checkout の鍵）。
 """
 import argparse
 import base64
@@ -152,6 +157,8 @@ def run(src, kb_dir=KB_DIR, dry=False, tag_iphone=False):
         data = json.load(f)
     if not isinstance(data.get("history"), list):
         return {"ok": False, "error": "hometraining.json に history が無い"}
+    with io.open(md_path, "rb") as f:
+        crlf = b"\r\n" in f.read()  # 改行の形を保つ（KB の md は CRLF で入っている。Linux の Actions でも LF にしない）
     with io.open(md_path, "r", encoding="utf-8") as f:
         md = f.read()
     hist = data["history"]
@@ -216,7 +223,7 @@ def run(src, kb_dir=KB_DIR, dry=False, tag_iphone=False):
     # md を先に（md は同じブロックの有無で二重を防げる）→ json（history が「取り込み済み」の印）
     if md_new != md:
         tmp = md_path + ".tmp"
-        with io.open(tmp, "w", encoding="utf-8") as f:
+        with io.open(tmp, "w", encoding="utf-8", newline="\r\n" if crlf else "\n") as f:
             f.write(md_new)
         os.replace(tmp, md_path)
     tmp = data_path + ".tmp"
@@ -226,12 +233,26 @@ def run(src, kb_dir=KB_DIR, dry=False, tag_iphone=False):
     return res
 
 
+def _git(repo, args, timeout=60):
+    cp = subprocess.run(["git", "-C", repo] + args, capture_output=True, text=True, encoding="utf-8",
+                        errors="replace", timeout=timeout, creationflags=NOWIN)
+    return cp.returncode, (cp.stdout or "") + (cp.stderr or "")
+
+
+def reset_to_remote(repo):
+    """Actions 用：先を越された時、手元の取り込みを捨てて置き場の最新に合わせる（PC の作業版では使わない）"""
+    rc, br = _git(repo, ["rev-parse", "--abbrev-ref", "HEAD"])
+    rc, out = _git(repo, ["fetch", "origin", br.strip()], timeout=120)
+    if rc != 0:
+        return False, out[-300:]
+    rc, out = _git(repo, ["reset", "--hard", "FETCH_HEAD"])
+    return rc == 0, out[-300:]
+
+
 def git_sync(kb_dir, message):
     """pc.py の git_sync と同じ：add → commit → push（push 失敗でも commit は残す）"""
     def g(args, timeout=60):
-        cp = subprocess.run(["git", "-C", kb_dir] + args, capture_output=True, text=True, encoding="utf-8",
-                            errors="replace", timeout=timeout, creationflags=NOWIN)
-        return cp.returncode, (cp.stdout or "") + (cp.stderr or "")
+        return _git(kb_dir, args, timeout)
     g(["add", "--", DATA_REL, MD_REL])
     rc, _ = g(["diff", "--cached", "--quiet"])
     if rc == 0:
@@ -240,12 +261,22 @@ def git_sync(kb_dir, message):
     if rc != 0:
         return {"ok": False, "stage": "commit", "error": out[-400:]}
     rc, out = g(["push"], timeout=90)
-    return {"ok": True, "committed": True, "pushed": rc == 0}
+    r = {"ok": True, "committed": True, "pushed": rc == 0}
+    if rc != 0:
+        r["error"] = out[-300:]
+    return r
 
 
 def publish(kb_dir, **kw):
     """pc.py の publish_mobile を、KB（kb_dir）の正本で流す"""
-    import pc  # pywebview を読むが窓は開かない
+    try:
+        import webview  # noqa: F401  PC では本物（窓は開かない）
+    except ImportError:
+        import types  # Actions（Linux）では pywebview を入れない＝publish_mobile は窓を使わないので空の物で足りる
+        sys.modules["webview"] = types.ModuleType("webview")
+    if APP_DIR not in sys.path:
+        sys.path.insert(0, APP_DIR)
+    import pc  # pc は読み込み時に作業フォルダを APP_DIR へ移す（main で道を絶対にしてある）
     api = pc.Api(data_path=os.path.join(kb_dir, DATA_REL), md_path=os.path.join(kb_dir, MD_REL), repo_dir=kb_dir, **kw)
     return api.publish_mobile()
 
@@ -258,24 +289,75 @@ def main(argv=None):
     ap.add_argument("--git", action="store_true")
     ap.add_argument("--publish", action="store_true")
     ap.add_argument("--tag-iphone", action="store_true")
+    ap.add_argument("--ci", action="store_true")
     a = ap.parse_args(argv)
+    a.kb = os.path.abspath(a.kb)
+    if a.src:
+        a.src = os.path.abspath(a.src)
     src = DirSource(a.src) if a.src else GhSource()
+    sys.stdout.reconfigure(encoding="utf-8")
+    if a.ci:
+        res = run_ci(a, src)
+        print(json.dumps(res, ensure_ascii=False, indent=1))
+        if not res.get("ok") or res.get("errors"):
+            return 1
+        if (res.get("git") or {}).get("pushed") is False or (res.get("publish") or {}).get("pushed") is False:
+            return 2
+        return 0
     try:
         res = run(src, a.kb, a.dry_run, a.tag_iphone)
     except Exception as e:
         res = {"ok": False, "error": repr(e)[:300]}
     if a.git and res.get("imported") and not a.dry_run:
-        x = res["imported"]
-        msg = "トレ記録 %s（iPhone・取り込み%d件）" % (" ".join("%s %s" % (i["date"], i["label"]) for i in x), len(x))
-        res["git"] = git_sync(a.kb, msg)
+        res["git"] = git_sync(a.kb, commit_message(res["imported"]))
     if a.publish and res.get("imported") and not a.dry_run:
         try:
             res["publish"] = publish(a.kb)
         except Exception as e:
             res["publish"] = {"ok": False, "error": repr(e)[:300]}
-    sys.stdout.reconfigure(encoding="utf-8")
     print(json.dumps(res, ensure_ascii=False, indent=1))
     return 0 if res.get("ok") and not res.get("errors") else 1
+
+
+def commit_message(imported):
+    return "トレ記録 %s（iPhone・取り込み%d件）" % (" ".join("%s %s" % (i["date"], i["label"]) for i in imported),
+                                              len(imported))
+
+
+def run_ci(a, src, tries=3):
+    """Actions 用。KB：取り込み→commit→push。先を越されたら最新に合わせて取り込み直す。
+    publish（--publish）：取り込みが無くても流す（中身が同じなら書かない）。先を越されたら同じく合わせ直す"""
+    res = {"ok": False, "error": "未実行"}
+    for n in range(tries):
+        try:
+            res = run(src, a.kb, False, a.tag_iphone)
+        except Exception as e:
+            res = {"ok": False, "error": repr(e)[:300]}
+        res["tries"] = n + 1
+        if not res.get("ok") or not res.get("imported"):
+            break
+        res["git"] = git_sync(a.kb, commit_message(res["imported"]))
+        if res["git"].get("pushed") or not res["git"].get("ok"):
+            break
+        ok_, out = reset_to_remote(a.kb)
+        if not ok_:
+            res["git"]["reset_error"] = out
+            break
+    if a.publish and res.get("ok") and (res.get("git") or {}).get("pushed") is not False:
+        for n in range(tries):
+            try:
+                p = publish(a.kb)
+            except Exception as e:
+                p = {"ok": False, "error": repr(e)[:300]}
+            p["tries"] = n + 1
+            res["publish"] = p
+            if not p.get("ok") or p.get("pushed") is not False:
+                break
+            ok_, out = reset_to_remote(APP_DIR)
+            if not ok_:
+                p["reset_error"] = out
+                break
+    return res
 
 
 if __name__ == "__main__":
