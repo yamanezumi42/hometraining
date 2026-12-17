@@ -1849,7 +1849,7 @@ function finishWorkout(){
     // 送りが入（RECORD_ON）の時は記録の中身を全部送る＝KB に書く行は PC 版と同じ buildMdBlock で作る
     try{ if(window.regimeLink){
       const on = window.regimeLink.on();
-      if(on) syncEl.textContent = "KBへ送っています…";
+      if(on) syncEl.textContent = "KBへ送信中";
       window.regimeLink.send(S, { md: buildMdBlock(S, sum, progs), progs: progs, sum: sum,
         bodyWeightKg: settings().bodyWeightKg, appVersion: APP_VERSION })
         .then(r=>{ if(on) syncEl.textContent = sendText(r); }).catch(()=>{ if(on) syncEl.textContent = sendText(null); });
@@ -1863,10 +1863,10 @@ function finishWorkout(){
 
 /* v5.8：スマホ版の送りの結果を一言で（終了画面） */
 function sendText(r){
-  if(r && r.ok && !r.left) return "KBへ送りました（取り込みは数分後）";
-  if(r && r.nokey) return "KBへ送れていません：鍵が入っていません（ホームの一番下の「鍵」）";
-  if(r && (r.status===401 || r.status===403 || r.status===404)) return "KBへ送れていません：鍵が効きません（" + r.status + "）";
-  return "送り待ちに残しました（次に開いた時に送ります）";
+  if(r && r.ok && !r.left) return "KBへ送信済み";
+  if(r && r.nokey) return "鍵なし・送り待ち";
+  if(r && (r.status===401 || r.status===403 || r.status===404)) return "鍵が効かない " + r.status + "・送り待ち";
+  return "送り待ち";
 }
 
 function pubText(p){
@@ -2543,12 +2543,10 @@ function renderRegimeRow(){
   row.style.display = "";
   window.regimeLink.keyKnown().then(has=>{
     let t = "", warn = false;
-    if(!has){ t = "KBへの送り：鍵が入っていません"; warn = true; }
-    else if(n && (st.status===401 || st.status===403 || st.status===404)){ t = "KBへの送り：鍵が効きません（" + st.status + "）"; warn = true; }
-    else if(n) t = "KBへの送り：送り待ち " + n + "回";
-    else if(st.at) t = "KBへの送り：済み";
-    else t = "KBへの送り：鍵あり";
-    if(n && !has) t += "・送り待ち " + n + "回";
+    if(!has){ t = "鍵なし"; warn = true; }
+    else if(n && (st.status===401 || st.status===403 || st.status===404)){ t = "鍵が効かない " + st.status; warn = true; }
+    else if(!n) t = st.at ? "KBへ送信済み" : "";
+    if(n) t += (t ? "・" : "") + "送り待ち " + n;
     el.textContent = t; el.classList.toggle("rl-warn", warn);
   });
 }

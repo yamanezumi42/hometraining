@@ -105,13 +105,13 @@ def main():
         ok('開き直しても送り待ち1', pg.evaluate('window.regimeLink.pending()') == 1)
         pg.evaluate('renderRegimeRow()')
         pg.wait_for_timeout(200)
-        ok('ホームに「送り待ち 1回」', pg.locator('#rl-pend').inner_text().strip() == 'KBへの送り：送り待ち 1回', pg.locator('#rl-pend').inner_text())
+        ok('ホームに「送り待ち 1」', pg.locator('#rl-pend').inner_text().strip() == '送り待ち 1', pg.locator('#rl-pend').inner_text())
         mode['v'] = 'ok'
         pg.evaluate("window.dispatchEvent(new Event('online'))")
         pg.wait_for_timeout(1500)
         ok('つながったら送り、送り待ち0', pg.evaluate('window.regimeLink.pending()') == 0, str(len(store)))
         pg.wait_for_timeout(200)
-        ok('ホームの表示が「済み」になる', pg.locator('#rl-pend').inner_text().strip() == 'KBへの送り：済み', pg.locator('#rl-pend').inner_text())
+        ok('ホームの表示が「KBへ送信済み」になる', pg.locator('#rl-pend').inner_text().strip() == 'KBへ送信済み', pg.locator('#rl-pend').inner_text())
         puts = [x for x in log if x['m'] == 'PUT']
         ok('置き場へ1件', len(store) == 1 and len(puts) == 1, str(list(store)))
         path1 = next(iter(store)) if store else ''
@@ -132,10 +132,10 @@ def main():
         st2 = pg.evaluate(FINISH, 11)
         pg.wait_for_timeout(1200)
         ok('鍵なし：送らず送り待ち1', pg.evaluate('window.regimeLink.pending()') == 1 and len(store) == 1)
-        ok('鍵なし：終了画面で知らせる', '鍵が入っていません' in pg.locator('#end-sync').inner_text(), pg.locator('#end-sync').inner_text())
+        ok('鍵なし：終了画面で知らせる', '鍵なし' in pg.locator('#end-sync').inner_text(), pg.locator('#end-sync').inner_text())
         pg.evaluate('renderRegimeRow()')
         pg.wait_for_timeout(200)
-        ok('鍵なし：ホームで赤く知らせる', pg.locator('#rl-pend').inner_text().startswith('KBへの送り：鍵が入っていません')
+        ok('鍵なし：ホームで赤く知らせる', pg.locator('#rl-pend').inner_text().startswith('鍵なし')
            and 'rl-warn' in (pg.locator('#rl-pend').get_attribute('class') or ''), pg.locator('#rl-pend').inner_text())
         pg.evaluate(SET_IDB, ['regime_db', KEY2])
         r = pg.evaluate('window.regimeLink.flush()')
