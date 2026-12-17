@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>音の測り</title>
+<link rel="icon" href="data:,">
+<style>
+body{font-family:-apple-system,system-ui,sans-serif;margin:0;padding:12px;background:#111;color:#eee;font-size:16px}
+h1{font-size:20px;margin:4px 0 8px}
+.now{background:#222;border-radius:8px;padding:8px;font-size:14px;margin-bottom:10px;white-space:pre-wrap}
+.top{display:flex;gap:8px;margin-bottom:10px}
+.top button{flex:1;font-size:17px;padding:14px;border-radius:10px;border:0;background:#2d6cdf;color:#fff}
+.row{background:#1b1b1b;border-radius:10px;padding:8px;margin-bottom:10px}
+.row .go{width:100%;font-size:18px;padding:16px;border-radius:10px;border:0;background:#3a3a3a;color:#fff;text-align:left}
+.row .go.done{background:#555}
+.res{display:flex;gap:8px;margin-top:6px}
+.res button{flex:1;font-size:15px;padding:10px;border-radius:8px;border:1px solid #555;background:#222;color:#ccc}
+.res button.on.y{background:#b33;color:#fff;border-color:#b33}
+.res button.on.n{background:#2a8a3a;color:#fff;border-color:#2a8a3a}
+.st{font-size:13px;color:#aaa;margin-top:4px;white-space:pre-wrap}
+#out{font-size:13px;word-break:break-all;background:#222;padding:8px;border-radius:8px;margin-top:8px}
+</style>
+</head>
+<body>
+<h1>音の測り（音楽が止まるか）</h1>
+<div class="now" id="now"></div>
+<div class="top">
+  <button id="reload">ページを読み直す</button>
+  <button id="copy">写す</button>
+</div>
+<div id="list"></div>
+<div class="top">
+  <button id="clear" style="background:#444">記録を消す</button>
+</div>
+<div id="out"></div>
+
+<script>
+"use strict";
+var KEY = "audiotest_results_v1";
+var ctx = null;
+var AC = window.AudioContext || window.webkitAudioContext;
+
+function sess(){ return navigator.audioSession || null; }
+function setType(t){ var s = sess(); if(!s) return "audioSession なし"; try{ s.type = t; return ""; }catch(e){ return "type 失敗: " + e.message; } }
+function makeCtx(){ ctx = new AC(); return ctx; }
+function silent(c){ var b = c.createBuffer(1, 1, 22050); var src = c.createBufferSource(); src.buffer = b; src.connect(c.destination); src.start(0); }
+function beep(c){ var o = c.createOscillator(), g = c.createGain(); o.frequency.value = 880; g.gain.value = 0.2; o.connect(g); g.connect(c.destination); var t = c.currentTime; o.start(t); o.stop(t + 0.1); }
+function E(type){ var m = ""; if(type !== null) m = setType(type); var c = makeCtx(); c.resume(); silent(c); return m; }
+
+var TESTS = [
+  ["A", "何もしない", function(){ return ""; }],
+  ["B", "ambient にするだけ", function(){ return setType("ambient"); }],
+  ["C", "ambient＋AudioContext を作るだけ", function(){ var m = setType("ambient"); makeCtx(); return m; }],
+  ["D", "C＋resume", function(){ var m = setType("ambient"); makeCtx().resume(); return m; }],
+  ["E", "D＋1サンプルの無音（トレアプリと同じ）", function(){ return E("ambient"); }],
+  ["F", "D＋聞こえるピッ（0.1秒）", function(){ var m = setType("ambient"); var c = makeCtx(); c.resume(); beep(c); return m; }],
+  ["G", "type を指定しないで E", function(){ return E(null); }],
+  ["H", "transient で E", function(){ return E("transient"); }],
+  ["I", "transient-solo で E（止まるはずの対照）", function(){ return E("transient-solo"); }],
+  ["J", "E のあと AudioContext を close", function(){ var m = E("ambient"); var c = ctx; setTimeout(function(){ c.close(); }, 300); return m; }],
+  ["K", "speechSynthesis で空の読み上げ（参考）", function(){ try{ speechSynthesis.speak(new SpeechSynthesisUtterance("")); return ""; }catch(e){ return "読み上げ失敗: " + e.message; } }]
+];
+
+function load(){ try{ return JSON.parse(localStorage.getItem(KEY)) || {}; }catch(e){ return {}; } }
+function save(r){ try{ localStorage.setItem(KEY, JSON.stringify(r)); }catch(e){} }
+
+function nowText(){
+  var s = sess();
+  return "audioSession.type: " + (s ? s.type : "なし") +
+    "\naudioSession.state: " + (s ? s.state : "なし") +
+    "\nAudioContext.state: " + (ctx ? ctx.state : "未作成");
+}
+function showNow(){ document.getElementById("now").textContent = nowText(); }
+
+function render(){
+  var r = load(), list = document.getElementById("list");
+  list.innerHTML = "";
+  TESTS.forEach(function(t){
+    var id = t[0];
+    var row = document.createElement("div"); row.className = "row";
+    var go = document.createElement("button"); go.className = "go"; go.textContent = id + "　" + t[1];
+    var st = document.createElement("div"); st.className = "st"; st.id = "st_" + id;
+    go.onclick = function(){
+      var msg = "";
+      try{ msg = t[2]() || ""; }catch(e){ msg = "失敗: " + e.message; }
+      go.classList.add("done");
+      var upd = function(){ st.textContent = (msg ? msg + "\n" : "") + nowText(); showNow(); };
+      upd(); setTimeout(upd, 300); setTimeout(upd, 1500);
+    };
+    var res = document.createElement("div"); res.className = "res";
+    [["y", "止まった"], ["n", "止まらない"]].forEach(function(p){
+      var b = document.createElement("button"); b.textContent = p[1]; b.className = p[0] + (r[id] === p[0] ? " on" : "");
+      b.onclick = function(){ var x = load(); x[id] = p[0]; save(x); render(); };
+      res.appendChild(b);
+    });
+    row.appendChild(go); row.appendChild(st); row.appendChild(res);
+    list.appendChild(row);
+  });
+  document.getElementById("out").textContent = line();
+}
+
+function line(){
+  var r = load();
+  var parts = TESTS.map(function(t){ var v = r[t[0]]; return t[0] + (v === "y" ? "止" : v === "n" ? "○" : "-"); });
+  var mode = (window.navigator.standalone || matchMedia("(display-mode: standalone)").matches) ? "ホーム画面" : "Safari";
+  return "音の測り " + parts.join(" ") + "（止＝止まった ○＝止まらない -＝未）" + mode + " / " + navigator.userAgent;
+}
+
+document.getElementById("reload").onclick = function(){ location.replace(location.pathname + "?t=" + Date.now()); };
+document.getElementById("clear").onclick = function(){ if(confirm("記録を消しますか")){ save({}); render(); } };
+document.getElementById("copy").onclick = function(){
+  var t = line(), done = function(){ alert("写しました"); };
+  if(navigator.clipboard && navigator.clipboard.writeText){
+    navigator.clipboard.writeText(t).then(done, function(){ prompt("長押しで写してください", t); });
+  }else{ prompt("長押しで写してください", t); }
+};
+var s0 = sess();
+if(s0){ try{ s0.addEventListener("statechange", showNow); }catch(e){} }
+render(); showNow();
+</script>
+</body>
+</html>
