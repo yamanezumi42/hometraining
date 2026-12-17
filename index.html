@@ -1,6 +1,7 @@
 <!DOCTYPE html>
 <html lang="ja">
 <head>
+<script>/* v5.9：ほかのアプリの音（YouTube Music など）と混ぜる＝止めない。無いブラウザは何もしない。マナースイッチ中はアプリの音は鳴らない */try{var a=navigator.audioSession;if(a&&a.type!=='ambient')a.type='ambient'}catch(e){}</script>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <meta name="theme-color" content="#0a0a0b">
@@ -1012,8 +1013,6 @@
 
 <div id="flash" class="flash"></div>
 
-<!-- silent audio to bypass iOS silent switch (Web Audio routes through media channel after this plays) -->
-<audio id="silent" loop playsinline preload="auto"></audio>
 
 <script src="./regime_link.js"></script>
 <script>
@@ -1038,9 +1037,9 @@ const MENU_KEYS = Object.keys(MENUS);
 function menuCls(k){ return (k==="A"||k==="B"||k==="M") ? k : "M"; }
 const KG_MIN=3, KG_MAX=32, KG_STEP=1; // ダンベル3-32kg・1kg刻み（KB「自宅トレ環境・器具」）
 function clampKg(v){ if(isNaN(v)) return v; return Math.min(KG_MAX, Math.max(KG_MIN, Math.round(v))); }
-const APP_VERSION = "v5.8 (2026-12-17)";
-const APP_VER_SHORT = "v5.8", APP_VER_DATE = "2026-12-17";
-const WHATS_NEW = ["KBへの送りの状態", "前の回を送る", "終わった時に送れたか表示"];
+const APP_VERSION = "v5.9 (2026-12-17)";
+const APP_VER_SHORT = "v5.9", APP_VER_DATE = "2026-12-17";
+const WHATS_NEW = ["音楽を流しながら使っても止まらない", "KBへの送りの状態", "前の回を送る"];
 
 /* ===================== STATE ===================== */
 let S = null;            // current session
@@ -1050,31 +1049,32 @@ let wakeLock = null;
 let dirty = false; // このセットで±/入力を一度でも触ったか（記録OKの確認ポップアップ用）
 
 /* ===================== AUDIO ===================== */
-let actx = null, audioReady = false, silentUrl = null;
-function makeSilentWav(seconds){
-  const sr=8000, n=Math.floor(sr*seconds), b=new ArrayBuffer(44+n*2), v=new DataView(b);
-  const w=(o,s)=>{ for(let i=0;i<s.length;i++) v.setUint8(o+i,s.charCodeAt(i)); };
-  w(0,"RIFF"); v.setUint32(4,36+n*2,true); w(8,"WAVE"); w(12,"fmt ");
-  v.setUint32(16,16,true); v.setUint16(20,1,true); v.setUint16(22,1,true);
-  v.setUint32(24,sr,true); v.setUint32(28,sr*2,true); v.setUint16(32,2,true); v.setUint16(34,16,true);
-  w(36,"data"); v.setUint32(40,n*2,true); // samples are already 0 (silence)
-  return URL.createObjectURL(new Blob([b],{type:"audio/wav"}));
+/* v5.9（2026-12-17）：音楽を止めない。前は無音の <audio> をループ再生していて、iPhone で「再生」の扱いになり YouTube Music が止まった。
+   直し（蟲神器の audio.js と同じ）：①<head> の最初で audioSession を ambient ②<audio> を使わず Web Audio だけ
+   ③最初のタッチで1サンプルの無音を1回鳴らす ④interrupted（電話など）は次のタッチで戻す ⑤裏へ回ったら止め、戻ったら続ける */
+let actx = null, audioReady = false;
+function setAmbient(){ try{ const a=navigator.audioSession; if(a && a.type!=="ambient") a.type="ambient"; }catch(e){} }
+function resumeAudio(){
+  if(!actx || !audioReady || document.hidden) return;
+  if(actx.state !== "running"){ try{ const r=actx.resume(); if(r && r.catch) r.catch(()=>{}); }catch(e){} }
 }
 function unlockAudio(){
   try{
-    if(!actx) actx = new (window.AudioContext||window.webkitAudioContext)();
-    if(actx.state === "suspended") actx.resume();
-    const el = document.getElementById("silent");
-    if(!silentUrl){ silentUrl = makeSilentWav(0.5); el.src = silentUrl; }
-    el.play().catch(()=>{});
-    audioReady = true;
+    if(!actx){ setAmbient(); actx = new (window.AudioContext||window.webkitAudioContext)(); }
+    if(!audioReady){
+      audioReady = true;
+      if(actx.state !== "running") actx.resume();
+      const b = actx.createBuffer(1, 1, 22050), src = actx.createBufferSource();
+      src.buffer = b; src.connect(actx.destination); src.start(0);
+    }
+    resumeAudio();
   }catch(e){}
 }
 /* タイマー音（既存の呼び出し互換）＝矩形波+2倍音・アタック付きで「ゲームUI」寄りの硬い音 */
 function beep(freq, dur, vol){
   if(!actx) return;
   try{
-    if(actx.state==="suspended") actx.resume();
+    resumeAudio();
     const t = actx.currentTime, d = dur||0.15, v = (vol||0.5)*0.55;
     const o = actx.createOscillator(), o2 = actx.createOscillator();
     const g = actx.createGain(), g2 = actx.createGain();
@@ -1115,7 +1115,7 @@ function sfx(kind){
   if(!actx){ try{ unlockAudio(); }catch(e){} }
   if(!actx) return;
   try{
-    if(actx.state==="suspended") actx.resume();
+    resumeAudio();
     switch(kind){
       case "hover":   _tone(3000,0.028,0.035,"sine"); break;
       case "click":   _noise(0.05,0.16,"highpass",2200); _tone(1400,0.05,0.09,"square"); break;
@@ -2603,7 +2603,9 @@ window.addEventListener("pywebviewready", ()=>{
 // register service worker (offline)
 if("serviceWorker" in navigator){ navigator.serviceWorker.register("sw.js").catch(()=>{}); }
 // unlock audio on first touch anywhere
-document.addEventListener("touchend", unlockAudio, {once:true});
+for(const ev of ["pointerup","touchend","click","keydown"]) document.addEventListener(ev, unlockAudio, true);
+for(const ev of ["pointerdown","touchend","keydown"]) document.addEventListener(ev, resumeAudio, true);
+document.addEventListener("visibilitychange", ()=>{ if(!actx) return; if(document.hidden){ try{ actx.suspend(); }catch(e){} } else resumeAudio(); });
 </script>
 </body>
 </html>
