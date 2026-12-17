@@ -15,6 +15,8 @@
   var FROM_KEY = "ht_regime_from";
   var KEY_LS = "ht_gh_key_v1";
   var OUTBOX = "ht_outbox_v1";
+  var SENT = "ht_sent_v1";      // v5.8：置けた回の開始ミリ秒（「前の回を送る」で二度出さない）
+  var STATE = "ht_send_state_v1"; // v5.8：最後に送った時の結果 {at, ok, nokey, status, sent}
   var REPO = "yamanezumi42/regime-records";
   var API = "https://api.github.com/repos/" + REPO + "/contents/";
   var MAX_MIN = 180;
@@ -130,9 +132,16 @@
   }
   function drop(path) { saveBox(loadBox().filter(function (x) { return x.path !== path; })); }
 
+  function loadSent() { try { var a = JSON.parse(localStorage.getItem(SENT)); return Array.isArray(a) ? a : []; } catch (e) { return []; } }
+  function markSent(st) { var a = loadSent(); if (st && a.indexOf(st) < 0) { a.push(st); try { localStorage.setItem(SENT, JSON.stringify(a)); } catch (e) {} } }
+  function state() { try { return JSON.parse(localStorage.getItem(STATE)) || null; } catch (e) { return null; } }
+  function setState(r) { try { localStorage.setItem(STATE, JSON.stringify({ at: Date.now(), ok: !!r.ok, nokey: !!r.nokey, status: r.status || 0, sent: r.sent || 0 })); } catch (e) {} }
+
   /* 1件送る → "done"（置けた・もうある）／"keep"（後でまた） ／"stop"（鍵が効かない・圏外＝残りも後で） */
+  var lastStatus = 0;
   function sendOne(key, it) {
     return put(key, it.path, it.body).then(function (r) {
+      lastStatus = r.status;
       if (r.status === 201 || r.status === 200) return "done";
       if (r.status === 401 || r.status === 403 || r.status === 404) return "stop";
       if (r.status !== 422) return "keep";
@@ -146,7 +155,7 @@
           return put(key, it.path, it.body, j.sha).then(function (r2) { return (r2.status === 200 || r2.status === 201) ? "done" : "keep"; });
         });
       });
-    }).catch(function () { return "stop"; });
+    }).catch(function () { lastStatus = -1; return "stop"; }); // -1＝つながらない
   }
 
   var busy = null;
@@ -156,18 +165,19 @@
     busy = findKey().then(function (key) {
       if (!key) return { ok: false, nokey: true, sent: 0, left: pending() };
       var items = loadBox(), sent = 0, i = 0;
+      lastStatus = 0;
       function step() {
-        if (i >= items.length) return { ok: true, sent: sent, left: pending() };
+        if (i >= items.length) return { ok: true, sent: sent, left: pending(), status: lastStatus };
         var it = items[i++];
         return sendOne(key, it).then(function (st) {
-          if (st === "done") { drop(it.path); sent++; }
-          if (st === "stop") return { ok: false, sent: sent, left: pending() };
+          if (st === "done") { drop(it.path); markSent(it.body && it.body.startedAt); sent++; }
+          if (st === "stop") return { ok: false, sent: sent, left: pending(), status: lastStatus };
           return step();
         });
       }
       return step();
     }).catch(function () { return { ok: false, sent: 0, left: pending() }; })
-      .then(function (r) { busy = null; notify(); return r; });
+      .then(function (r) { busy = null; setState(r); notify(); return r; });
     return busy;
   }
 
@@ -196,6 +206,24 @@
     }).catch(function () { return { ok: false }; });
   }
 
+  /* v5.8：前の回（端末の履歴）を送り待ちへ入れて送る。list＝[{S, extra}]。入れた数を返す（もう送った・送り待ちの物は飛ばす） */
+  function queuePast(list) {
+    var n = 0, sent = loadSent();
+    (list || []).forEach(function (x) {
+      if (!x || !x.S || sent.indexOf(x.S.startedAt) >= 0) return;
+      var body = record(x.S, x.extra);
+      if (!body) return;
+      var before = pending();
+      enqueue(body);
+      if (pending() > before) n++;
+    });
+    notify();
+    return n;
+  }
+  function isQueued(st) { return loadBox().some(function (x) { return x.body && x.body.startedAt === st; }); }
+  function wasSent(st) { return loadSent().indexOf(st) >= 0; }
+  function keyKnown() { return findKey().then(function (k) { return !!k; }).catch(function () { return false; }); }
+
   function on() { return RECORD_ON; }
   function _setOn(v) { RECORD_ON = !!v; } // テスト用
 
@@ -207,5 +235,6 @@
   }
 
   window.regimeLink = { send: send, summary: summary, record: record, pathOf: pathOf, from: from, on: on, _setOn: _setOn,
-    flush: flush, pending: pending, outbox: loadBox, setKey: setKey, hasOwnKey: hasOwnKey, onChange: onChange };
+    flush: flush, pending: pending, outbox: loadBox, setKey: setKey, hasOwnKey: hasOwnKey, onChange: onChange,
+    queuePast: queuePast, isQueued: isQueued, wasSent: wasSent, keyKnown: keyKnown, state: state };
 })();

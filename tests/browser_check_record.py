@@ -104,12 +104,14 @@ def main():
         pg.evaluate('window.regimeLink._setOn(true)')
         ok('開き直しても送り待ち1', pg.evaluate('window.regimeLink.pending()') == 1)
         pg.evaluate('renderRegimeRow()')
-        ok('ホームに「送り待ち 1」', pg.locator('#rl-pend').inner_text().strip() == '送り待ち 1', pg.locator('#rl-pend').inner_text())
+        pg.wait_for_timeout(200)
+        ok('ホームに「送り待ち 1回」', pg.locator('#rl-pend').inner_text().strip() == 'KBへの送り：送り待ち 1回', pg.locator('#rl-pend').inner_text())
         mode['v'] = 'ok'
         pg.evaluate("window.dispatchEvent(new Event('online'))")
         pg.wait_for_timeout(1500)
         ok('つながったら送り、送り待ち0', pg.evaluate('window.regimeLink.pending()') == 0, str(len(store)))
-        ok('ホームの送り待ちが消える', pg.locator('#rl-pend').inner_text().strip() == '')
+        pg.wait_for_timeout(200)
+        ok('ホームの表示が「済み」になる', pg.locator('#rl-pend').inner_text().strip() == 'KBへの送り：済み', pg.locator('#rl-pend').inner_text())
         puts = [x for x in log if x['m'] == 'PUT']
         ok('置き場へ1件', len(store) == 1 and len(puts) == 1, str(list(store)))
         path1 = next(iter(store)) if store else ''
@@ -130,6 +132,11 @@ def main():
         st2 = pg.evaluate(FINISH, 11)
         pg.wait_for_timeout(1200)
         ok('鍵なし：送らず送り待ち1', pg.evaluate('window.regimeLink.pending()') == 1 and len(store) == 1)
+        ok('鍵なし：終了画面で知らせる', '鍵が入っていません' in pg.locator('#end-sync').inner_text(), pg.locator('#end-sync').inner_text())
+        pg.evaluate('renderRegimeRow()')
+        pg.wait_for_timeout(200)
+        ok('鍵なし：ホームで赤く知らせる', pg.locator('#rl-pend').inner_text().startswith('KBへの送り：鍵が入っていません')
+           and 'rl-warn' in (pg.locator('#rl-pend').get_attribute('class') or ''), pg.locator('#rl-pend').inner_text())
         pg.evaluate(SET_IDB, ['regime_db', KEY2])
         r = pg.evaluate('window.regimeLink.flush()')
         ok('リジームの保存の鍵で送る', r.get('sent') == 1 and pg.evaluate('window.regimeLink.pending()') == 0, str(r))
@@ -155,6 +162,29 @@ def main():
         ok('もうある物は済みにする', r.get('sent') == 1 and pg.evaluate('window.regimeLink.pending()') == 0
            and len([x for x in log if x['m'] == 'PUT']) == n_put + 1, str(r) + str([(x['m'], x['path'][-20:]) for x in log[-4:]]))
         ok('置き場は3件', len(store) == 3, str(list(store)))
+
+        # 7) 前の回を送る：公開データの一番新しい日（11-16）より後の、この端末だけの回
+        def mk(date, st):
+            return {'finished': True, 'date': date, 'menuKey': 'M', 'label': '全身', 'startedAt': st, 'endedAt': st + 40 * 60000,
+                    'steps': [], 'exercises': [{'name': 'WU', 'wu': True, 'records': []},
+                    {'name': 'ゴブレットスクワット', 'sets': 3, 'repMin': 8, 'repMax': 12, 'targetKg': 14,
+                     'records': [{'entries': [{'side': None, 'kg': 14, 'reps': 12}]}] * 3}]}
+        old = [dict(mk('2026-11-16', 1794835965616), published=True), mk('2026-11-10', 1794300000000),
+               mk('2026-11-20', 1795180000000), mk('2026-12-14', 1797250000000)]
+        pg.evaluate("(h) => { localStorage.setItem('ht_history_v1', JSON.stringify(h)); }", old)
+        pg.goto(base)  # 開き直す（公開データの取り込みの後に数える）
+        pg.wait_for_timeout(1500)
+        ok('前の回：ボタンに2回（11-16 より後・この端末だけ）', pg.locator('#rl-past').inner_text() == '前の回を送る（2回）', pg.locator('#rl-past').inner_text())
+        n0 = len(store)
+        pg.locator('#rl-past').click()
+        pg.wait_for_timeout(1500)
+        new = [c for c, _ in store.values() if c.get('session', {}).get('startedAt') in (1795180000000, 1797250000000)]
+        ok('前の回：置き場へ2件・md と漸進つき', len(store) == n0 + 2 and len(new) == 2
+           and all(c['md'].startswith('### ' + c['session']['date']) and c['progs'] for c in new), str(list(store)))
+        ok('前の回：11-10（11-16 より前）と公開データの回は送らない',
+           not any(c.get('session', {}).get('startedAt') in (1794300000000, 1794835965616) for c, _ in store.values()))
+        pg.wait_for_timeout(200)
+        ok('前の回：送った後はボタンが消える', not pg.locator('#rl-past').is_visible())
         b.close()
     srv.shutdown()
 
@@ -179,8 +209,8 @@ def main():
             d = json.load(f)
         with io.open(os.path.join(kb, pi.MD_REL), encoding='utf-8') as f:
             m = f.read()
-        ok('通し：3件を KB（写し）へ', len(r['imported']) == 3 and len(d['history']) == n0 + 3 and not r['errors'], json.dumps(r, ensure_ascii=False)[:300])
-        ok('通し：md に3ブロック・同じ日は新しい順', all(c['md'].rstrip() in m for c, _ in store.values()))
+        ok('通し：5件を KB（写し）へ', len(r['imported']) == 5 and len(d['history']) == n0 + 5 and not r['errors'], json.dumps(r, ensure_ascii=False)[:300])
+        ok('通し：md に5ブロック・同じ日は新しい順', all(c['md'].rstrip() in m for c, _ in store.values()))
         ok('通し：最新の回の重さで目安kg', any(v == 12 or v == 13 for v in d['targets'].values()), str(d['targets']))
         h1 = [digest(os.path.join(kb, x)) for x in (pi.DATA_REL, pi.MD_REL)]
         r2 = pi.run(pi.DirSource(src), kb)

@@ -196,6 +196,8 @@
   .sub{color:var(--txt2); font-size:13px; line-height:1.75;}
   .muted{color:var(--txt3); font-size:12px; font-family:var(--cond); letter-spacing:.08em;}
   .rl-key{background:none; border:1px solid var(--txt3); color:var(--txt3); border-radius:6px; padding:2px 10px; font:inherit; cursor:pointer;}
+  #rl-pend.rl-warn{color:#ff6b6b;}
+  #rl-row button{margin:4px 2px 0;}
   .center{text-align:center;}
 
   /* ============ menu cards (home) ============ */
@@ -908,7 +910,7 @@
   </div>
 
   <p class="muted center" id="verline"></p>
-  <p class="muted center" id="rl-row" style="display:none;"><span id="rl-pend"></span> <button type="button" class="rl-key" id="rl-key" onclick="askRegimeKey()">鍵</button></p>
+  <p class="muted center" id="rl-row" style="display:none;"><span id="rl-pend"></span><br><button type="button" class="rl-key" id="rl-key" onclick="askRegimeKey()">鍵</button> <button type="button" class="rl-key" id="rl-past" onclick="resendPast()" style="display:none;"></button></p>
   <div class="stripe"></div>
 </div>
 
@@ -1036,9 +1038,9 @@ const MENU_KEYS = Object.keys(MENUS);
 function menuCls(k){ return (k==="A"||k==="B"||k==="M") ? k : "M"; }
 const KG_MIN=3, KG_MAX=32, KG_STEP=1; // ダンベル3-32kg・1kg刻み（KB「自宅トレ環境・器具」）
 function clampKg(v){ if(isNaN(v)) return v; return Math.min(KG_MAX, Math.max(KG_MIN, Math.round(v))); }
-const APP_VERSION = "v5.7 (2026-12-02)";
-const APP_VER_SHORT = "v5.7", APP_VER_DATE = "2026-12-02";
-const WHATS_NEW = ["iPhoneの記録 KBへ", "送り待ち", "鍵"];
+const APP_VERSION = "v5.8 (2026-12-17)";
+const APP_VER_SHORT = "v5.8", APP_VER_DATE = "2026-12-17";
+const WHATS_NEW = ["KBへの送りの状態", "前の回を送る", "終わった時に送れたか表示"];
 
 /* ===================== STATE ===================== */
 let S = null;            // current session
@@ -1356,6 +1358,7 @@ function applyPublished(){
     if(!info) return;
     renderMenuCards();
     renderHome();
+    try{ renderRegimeRow(); }catch(e){} // v5.8：前の回の数は公開データの日付で決まる
   });
 }
 
@@ -1845,14 +1848,25 @@ function finishWorkout(){
     // リジームへの知らせ＋記録の送り（regime_link.js・PC版は pc.py が送る）。
     // 送りが入（RECORD_ON）の時は記録の中身を全部送る＝KB に書く行は PC 版と同じ buildMdBlock で作る
     try{ if(window.regimeLink){
+      const on = window.regimeLink.on();
+      if(on) syncEl.textContent = "KBへ送っています…";
       window.regimeLink.send(S, { md: buildMdBlock(S, sum, progs), progs: progs, sum: sum,
-        bodyWeightKg: settings().bodyWeightKg, appVersion: APP_VERSION });
+        bodyWeightKg: settings().bodyWeightKg, appVersion: APP_VERSION })
+        .then(r=>{ if(on) syncEl.textContent = sendText(r); }).catch(()=>{ if(on) syncEl.textContent = sendText(null); });
     } }catch(e){}
     // リジームの中に重ねて開かれた時（iframe）は、終わった事を親のリジームへ知らせる（要約だけ・住所を限る）
     try{ if(window.parent!==window && window.regimeLink){ const s=window.regimeLink.summary(S);
       if(s) window.parent.postMessage(Object.assign({ev:"done", path: window.regimeLink.pathOf(s)}, s), "https://yamanezumi42.github.io"); } }catch(e){}
   }
   show("end");
+}
+
+/* v5.8：スマホ版の送りの結果を一言で（終了画面） */
+function sendText(r){
+  if(r && r.ok && !r.left) return "KBへ送りました（取り込みは数分後）";
+  if(r && r.nokey) return "KBへ送れていません：鍵が入っていません（ホームの一番下の「鍵」）";
+  if(r && (r.status===401 || r.status===403 || r.status===404)) return "KBへ送れていません：鍵が効きません（" + r.status + "）";
+  return "送り待ちに残しました（次に開いた時に送ります）";
 }
 
 function pubText(p){
@@ -2522,9 +2536,42 @@ function renderRegimeRow(){
   const row = document.getElementById("rl-row");
   if(!row || !window.regimeLink) return;
   if(!window.regimeLink.on() || _isPcApp()){ row.style.display="none"; return; }
-  const n = window.regimeLink.pending();
-  document.getElementById("rl-pend").textContent = n ? ("送り待ち " + n) : "";
+  const n = window.regimeLink.pending(), st = window.regimeLink.state() || {}, el = document.getElementById("rl-pend");
+  const past = pastToSend(), pb = document.getElementById("rl-past");
+  pb.textContent = "前の回を送る（" + past.length + "回）";
+  pb.style.display = past.length ? "" : "none";
   row.style.display = "";
+  window.regimeLink.keyKnown().then(has=>{
+    let t = "", warn = false;
+    if(!has){ t = "KBへの送り：鍵が入っていません"; warn = true; }
+    else if(n && (st.status===401 || st.status===403 || st.status===404)){ t = "KBへの送り：鍵が効きません（" + st.status + "）"; warn = true; }
+    else if(n) t = "KBへの送り：送り待ち " + n + "回";
+    else if(st.at) t = "KBへの送り：済み";
+    else t = "KBへの送り：鍵あり";
+    if(n && !has) t += "・送り待ち " + n + "回";
+    el.textContent = t; el.classList.toggle("rl-warn", warn);
+  });
+}
+/* v5.8：前の回＝この端末で終えて、まだ送っていない回。KB の写し（公開データ）の一番新しい日より後だけ */
+function pastToSend(){
+  if(!window.regimeLink) return [];
+  const h = loadHistory(), pub = h.filter(s=>s.published);
+  const cut = pub.reduce((m,s)=> (s.date && s.date>m) ? s.date : m, "");
+  return h.filter(s=> s.finished && !s.published && s.startedAt && s.endedAt && s.date && s.date>cut
+    && !pub.some(p=>p.startedAt===s.startedAt)
+    && !window.regimeLink.wasSent(s.startedAt) && !window.regimeLink.isQueued(s.startedAt));
+}
+function resendPast(){
+  const list = pastToSend();
+  if(!list.length){ renderRegimeRow(); return; }
+  const days = list.map(s=>{ const d=s.date.split("-"); return (+d[1]) + "/" + (+d[2]); }).join("・");
+  if(!confirm(days + " の " + list.length + "回を KB へ送ります。")) return;
+  window.regimeLink.queuePast(list.map(s=>{
+    const sum = calcSummary(s), progs = computeProgression(s);
+    return { S: s, extra: { md: buildMdBlock(s, sum, progs), progs: progs, sum: sum,
+      bodyWeightKg: settings().bodyWeightKg, appVersion: APP_VERSION + "（前の回を送る）" } };
+  }));
+  window.regimeLink.flush().then(r=>{ renderRegimeRow(); alert(sendText(r)); });
 }
 function askRegimeKey(){
   const v = prompt("鍵", "");
