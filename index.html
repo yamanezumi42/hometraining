@@ -571,6 +571,20 @@
   .flash{position:fixed; inset:0; background:var(--acc); opacity:0; pointer-events:none; z-index:100;}
   .flash.go{animation:flashAnim 220ms ease;}
   @keyframes flashAnim{0%{opacity:0;}30%{opacity:.18;}100%{opacity:0;}}
+  /* v5.10：音楽と一緒に使う間の合図（音の代わり） */
+  .flash.tick{animation:flashTick 260ms ease;}
+  @keyframes flashTick{0%{opacity:0;}30%{opacity:.22;}100%{opacity:0;}}
+  .flash.end{animation:flashEnd 1400ms ease;}
+  @keyframes flashEnd{0%{opacity:0;}10%{opacity:.6;}25%{opacity:.15;}40%{opacity:.6;}60%{opacity:.15;}100%{opacity:0;}}
+  .cue{position:fixed; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; pointer-events:none; z-index:101; opacity:0;}
+  .cue.show{animation:cueAnim 2600ms ease forwards;}
+  .cue b{font-family:var(--disp); font-style:italic; font-weight:700; font-size:min(34vw,220px); line-height:1; color:var(--acc); text-shadow:0 0 24px rgba(0,0,0,.8);}
+  .cue span{font-size:22px; font-weight:700; letter-spacing:.2em; color:var(--txt); margin-top:8px; text-shadow:0 0 12px rgba(0,0,0,.9);}
+  @keyframes cueAnim{0%{opacity:0; transform:scale(.85);}8%{opacity:1; transform:none;}80%{opacity:1;}100%{opacity:0;}}
+  .musicrow{display:flex; align-items:center; justify-content:space-between; gap:12px;}
+  .music-tg{min-width:84px; padding:8px 14px; font-weight:700; border:1px solid var(--line2); background:rgba(0,0,0,.35); color:var(--txt2);}
+  .music-tg.on{background:var(--acc); color:#000; border-color:var(--acc);}
+  .music-note{font-size:11px; color:var(--txt2); margin:8px 0 0;}
 
   /* ============ HOME（v5.4：分析を集約・見本パターン3） ============ */
   .hx-main{display:grid; grid-template-columns:minmax(0,1.05fr) minmax(0,1fr); gap:20px; align-items:stretch; margin:20px 0 18px;}
@@ -910,6 +924,13 @@
     <div id="hist-list"></div>
   </div>
 
+  <!-- v5.10：設定 -->
+  <div class="card ana-sec" id="settings-card">
+    <div class="card-head">設定<span class="en">Settings</span></div>
+    <div class="musicrow"><span>音楽と一緒に使う</span><button type="button" class="music-tg" id="music-tg" aria-pressed="false" onclick="toggleMusicMode()"><span id="music-st">オフ</span></button></div>
+    <p class="music-note">iPhone のホーム画面では、アプリの音を使うと音楽が止まるため</p>
+  </div>
+
   <p class="muted center" id="verline"></p>
   <p class="muted center" id="rl-row" style="display:none;"><span id="rl-pend"></span><br><button type="button" class="rl-key" id="rl-key" onclick="askRegimeKey()">鍵</button> <button type="button" class="rl-key" id="rl-past" onclick="resendPast()" style="display:none;"></button></p>
   <div class="stripe"></div>
@@ -1012,6 +1033,7 @@
 
 
 <div id="flash" class="flash"></div>
+<div id="cue" class="cue" aria-live="assertive"><b>GO</b><span>休憩終わり</span></div>
 
 
 <script src="./regime_link.js"></script>
@@ -1037,9 +1059,9 @@ const MENU_KEYS = Object.keys(MENUS);
 function menuCls(k){ return (k==="A"||k==="B"||k==="M") ? k : "M"; }
 const KG_MIN=3, KG_MAX=32, KG_STEP=1; // ダンベル3-32kg・1kg刻み（KB「自宅トレ環境・器具」）
 function clampKg(v){ if(isNaN(v)) return v; return Math.min(KG_MAX, Math.max(KG_MIN, Math.round(v))); }
-const APP_VERSION = "v5.9 (2026-12-17)";
-const APP_VER_SHORT = "v5.9", APP_VER_DATE = "2026-12-17";
-const WHATS_NEW = ["音楽を流しながら使っても止まらない", "KBへの送りの状態", "前の回を送る"];
+const APP_VERSION = "v5.10 (2026-12-17)";
+const APP_VER_SHORT = "v5.10", APP_VER_DATE = "2026-12-17";
+const WHATS_NEW = ["音楽と一緒に使う（切り替え）", "音楽を流しながら使っても止まらない", "KBへの送りの状態"];
 
 /* ===================== STATE ===================== */
 let S = null;            // current session
@@ -1053,12 +1075,42 @@ let dirty = false; // このセットで±/入力を一度でも触ったか（�
    直し（蟲神器の audio.js と同じ）：①<head> の最初で audioSession を ambient ②<audio> を使わず Web Audio だけ
    ③最初のタッチで1サンプルの無音を1回鳴らす ④interrupted（電話など）は次のタッチで戻す ⑤裏へ回ったら止め、戻ったら続ける */
 let actx = null, audioReady = false;
+/* v5.10（2026-12-17）：「音楽と一緒に使う」。iPhone のホーム画面アプリでは ambient にしても AudioContext を作っただけで
+   音楽が止まった（実機 iPhone 17e・iOS 27.2.1 で測定）。オンの間は AudioContext を一切作らず、合図は画面の光と大きな表示だけ。
+   既定＝ホーム画面アプリで開いた時はオン・それ以外はオフ。本人が切り替えたらそちらを覚える（localStorage）。 */
+const LS_MUSIC = "ht_music_mode_v1";
+function isStandaloneApp(){ try{ return navigator.standalone===true || (window.matchMedia && matchMedia("(display-mode: standalone)").matches); }catch(e){ return false; } }
+function readMusicMode(){ try{ const v=localStorage.getItem(LS_MUSIC); if(v==="1") return true; if(v==="0") return false; }catch(e){} return isStandaloneApp(); }
+let MUSIC_MODE = readMusicMode();
+function setMusicMode(on){
+  MUSIC_MODE = !!on;
+  try{ localStorage.setItem(LS_MUSIC, MUSIC_MODE?"1":"0"); }catch(e){}
+  if(MUSIC_MODE && actx){ try{ const r=actx.close(); if(r && r.catch) r.catch(()=>{}); }catch(e){} actx=null; audioReady=false; }
+  renderMusicToggle();
+}
+function renderMusicToggle(){
+  const b=document.getElementById("music-tg"); if(!b) return;
+  b.classList.toggle("on", MUSIC_MODE); b.setAttribute("aria-pressed", MUSIC_MODE?"true":"false");
+  const st=document.getElementById("music-st"); if(st) st.textContent = MUSIC_MODE ? "オン" : "オフ";
+}
+function toggleMusicMode(){ setMusicMode(!MUSIC_MODE); }
+/* 音の代わりの合図：残り3・2・1は弱い光、終わりは強い光＋大きな表示 */
+function cueTick(n){ const f=document.getElementById("flash"); if(!f) return; f.classList.remove("go","tick","end"); void f.offsetWidth; f.classList.add("tick"); }
+let _cueT = null;
+function cueEnd(){
+  const f=document.getElementById("flash");
+  if(f){ f.classList.remove("go","tick","end"); void f.offsetWidth; f.classList.add("end"); }
+  const c=document.getElementById("cue"); if(!c) return;
+  c.classList.remove("show"); void c.offsetWidth; c.classList.add("show");
+  if(_cueT) clearTimeout(_cueT); _cueT = setTimeout(()=>c.classList.remove("show"), 2600);
+}
 function setAmbient(){ try{ const a=navigator.audioSession; if(a && a.type!=="ambient") a.type="ambient"; }catch(e){} }
 function resumeAudio(){
   if(!actx || !audioReady || document.hidden) return;
   if(actx.state !== "running"){ try{ const r=actx.resume(); if(r && r.catch) r.catch(()=>{}); }catch(e){} }
 }
 function unlockAudio(){
+  if(MUSIC_MODE) return;   // v5.10：音楽と一緒に使う間は AudioContext を作らない
   try{
     if(!actx){ setAmbient(); actx = new (window.AudioContext||window.webkitAudioContext)(); }
     if(!audioReady){
@@ -1072,7 +1124,7 @@ function unlockAudio(){
 }
 /* タイマー音（既存の呼び出し互換）＝矩形波+2倍音・アタック付きで「ゲームUI」寄りの硬い音 */
 function beep(freq, dur, vol){
-  if(!actx) return;
+  if(MUSIC_MODE || !actx) return;
   try{
     resumeAudio();
     const t = actx.currentTime, d = dur||0.15, v = (vol||0.5)*0.55;
@@ -1111,7 +1163,7 @@ function _tone(freq, dur, vol, type, when, slideTo){
 }
 /* kind: hover/click/confirm/back/error/start/complete/step */
 function sfx(kind){
-  if(!sfxOn) return;
+  if(!sfxOn || MUSIC_MODE) return;
   if(!actx){ try{ unlockAudio(); }catch(e){} }
   if(!actx) return;
   try{
@@ -1508,7 +1560,7 @@ function renderNextPrep(){
 }
 function flashScreen(){
   const f=document.getElementById("flash"); if(!f) return;
-  f.classList.remove("go"); void f.offsetWidth; f.classList.add("go");
+  f.classList.remove("go","tick","end"); void f.offsetWidth; f.classList.add("go");
 }
 function buildRecordInputs(recs){
   const wrap = document.getElementById("rec-side-block");
@@ -1595,9 +1647,9 @@ function tick(){
     wrap.className = "timerwrap" + state;
   }
   // beeps at 3,2,1 (once each) and end
-  if(rem>0 && rem<=3 && timer.lastBeep!==rem){ timer.lastBeep=rem; beep(660,0.12,0.45); }
+  if(rem>0 && rem<=3 && timer.lastBeep!==rem){ timer.lastBeep=rem; beep(660,0.12,0.45); if(MUSIC_MODE) cueTick(rem); }
   if(remMs<=0){
-    if(timer.running){ beep(990,0.5,0.55); flashScreen(); }   // 終了音＋全画面フラッシュ(音が鳴らない場面の保険)
+    if(timer.running){ if(MUSIC_MODE) cueEnd(); else { beep(990,0.5,0.55); flashScreen(); } }   // 終了音＋全画面フラッシュ(音が鳴らない場面の保険)
     timer.running=false;
     if(timer.id){ clearInterval(timer.id); timer.id=null; }
     maybeAutoNext();
@@ -2582,6 +2634,7 @@ if(window.regimeLink) window.regimeLink.onChange(renderRegimeRow);
 
 /* ===================== INIT ===================== */
 document.getElementById("verline").textContent = APP_VERSION;
+renderMusicToggle();
 purgeCurrent();     // v5.3：途中再開は廃止＝旧版が残した進行中データは捨てる（毎回最初から）
 applyPublished();   // スマホ/ブラウザ：公開データ（mobile_data.json）を取り込む（PCでは何もしない）
 renderMenuCards();
